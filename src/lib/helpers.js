@@ -2,6 +2,7 @@ export const STORAGE_KEY = 'suryagrid.pwa.v2';
 export const DEFAULT_LOCALE = 'en';
 export const SUPPORTED_LOCALES = ['en', 'hi'];
 export const DEFAULT_RATE = 20;
+export const DEFAULT_VILLAGE_ID = import.meta.env.VITE_VILLAGE_ID || 'default-village';
 
 export function pad(value) {
   return String(value).padStart(2, '0');

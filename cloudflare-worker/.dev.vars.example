@@ -1,0 +1,3 @@
+MONGODB_URI=mongodb+srv://username:password@cluster.mongodb.net/?appName=Solar
+MONGODB_DATABASE=suryagrid
+SYNC_TOKEN=replace-with-shared-sync-token

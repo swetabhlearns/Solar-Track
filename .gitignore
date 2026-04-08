@@ -9,6 +9,9 @@ dist/
 .env
 .env.*
 !.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
 
 # logs
 npm-debug.log*
@@ -31,6 +34,9 @@ coverage/
 
 # Cloudflare / Wrangler local state
 .wrangler/
+cloudflare-worker/node_modules/
+cloudflare-worker/.dev.vars
+backend/node_modules/
 
 # temporary files
 tmp/

@@ -6,7 +6,7 @@ import App from './App.jsx';
 import { theme } from './theme.js';
 import './styles.css';
 
-if ('serviceWorker' in navigator) {
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {
       // Ignore registration failures in restricted environments.

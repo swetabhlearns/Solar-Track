@@ -1,8 +1,4 @@
-name = "village-solar-sync"
+name = "suryagrid-api"
 main = "src/index.js"
 compatibility_date = "2026-04-08"
-
-[vars]
-MONGODB_DATA_API_URL = "https://data.mongodb-api.com/app/YOUR-APP-ID/endpoint/data/v1"
-MONGODB_DATA_SOURCE = "Cluster0"
-MONGODB_DATABASE = "village_solar"
+compatibility_flags = ["nodejs_compat"]

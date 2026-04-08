@@ -1,4 +1,4 @@
-const CACHE_NAME = 'village-solar-pwa-vite-v1';
+const CACHE_NAME = 'village-solar-pwa-vite-v2';
 const PRECACHE_URLS = ['/', '/index.html', '/manifest.json', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -28,8 +28,14 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
+  const requestUrl = new URL(request.url);
 
   if (request.method !== 'GET') {
+    return;
+  }
+
+  // Let cross-origin API calls bypass the app shell service worker entirely.
+  if (requestUrl.origin !== self.location.origin) {
     return;
   }
 
@@ -54,13 +60,13 @@ self.addEventListener('fetch', (event) => {
 
       return fetch(request)
         .then((response) => {
-          if (response && response.status === 200 && request.url.startsWith(self.location.origin)) {
+          if (response && response.status === 200 && requestUrl.origin === self.location.origin) {
             const cloned = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, cloned));
           }
           return response;
         })
-        .catch(() => cached);
+        .catch(() => cached || Response.error());
     })
   );
 });

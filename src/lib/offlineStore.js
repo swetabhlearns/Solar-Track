@@ -1,4 +1,4 @@
-import { DEFAULT_LOCALE, DEFAULT_RATE, STORAGE_KEY, uid } from './helpers.js';
+import { DEFAULT_LOCALE, DEFAULT_RATE, DEFAULT_VILLAGE_ID, STORAGE_KEY, uid } from './helpers.js';
 
 const DB_NAME = 'suryagrid-pwa';
 const DB_VERSION = 2;
@@ -142,7 +142,7 @@ function normalizeMutation(record) {
     recordId: normalizeText(record?.recordId),
     payload: record?.payload && typeof record.payload === 'object' ? record.payload : null,
     baseRevision: normalizeNumber(record?.baseRevision),
-    villageId: normalizeText(record?.villageId, 'default-village'),
+    villageId: normalizeText(record?.villageId, DEFAULT_VILLAGE_ID),
     deviceId: normalizeText(record?.deviceId, 'device-local'),
     createdAt: normalizeTimestamp(record?.createdAt, new Date().toISOString()),
   };
@@ -171,7 +171,7 @@ export function createEmptyState() {
       rateRevision: 0,
     },
     meta: {
-      villageId: 'default-village',
+      villageId: DEFAULT_VILLAGE_ID,
       deviceId,
       schemaVersion: 2,
     },
@@ -218,7 +218,7 @@ export function normalizeState(raw) {
       rateRevision: normalizeNumber(settings.rateRevision, base.settings.rateRevision),
     },
     meta: {
-      villageId: normalizeText(meta.villageId, base.meta.villageId),
+      villageId: normalizeText(meta.villageId, DEFAULT_VILLAGE_ID || base.meta.villageId),
       deviceId: normalizeText(meta.deviceId, base.meta.deviceId),
       schemaVersion: 2,
     },

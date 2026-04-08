@@ -1,10 +1,10 @@
-# Village Solar PWA
+# SuryaGrid
 
-Offline-first PWA for managing families, solar ON/OFF logs, usage, and manual payments.
+Offline-first PWA for managing village families, solar sessions, usage, payments, reports, and bilingual operator workflows.
 
-The app now stores data locally in IndexedDB, queues unsynced mutations, and can push/pull shared data through a Cloudflare Worker backed by MongoDB.
+The app stores data locally in IndexedDB, queues unsynced mutations, and syncs through a Cloudflare Worker backend built with Hono and connected directly to MongoDB Atlas.
 
-## Run locally
+## Frontend local run
 
 Use a server with SPA fallback support, then open it in a browser.
 
@@ -21,21 +21,92 @@ npm run build
 npm run preview
 ```
 
-The app now uses route-based URLs like `/families` and `/usage`, so a plain static file server without SPA fallback will not handle direct route loads correctly.
+The app uses route-based URLs like `/families` and `/usage/history`, so a plain static file server without SPA fallback will not handle direct route loads correctly.
+
+Create a local env file from the example before connecting to the worker:
+
+```bash
+cp .env.example .env
+```
+
+Frontend env variables:
+
+- `VITE_SYNC_API_BASE`
+- `VITE_SYNC_TOKEN`
+- `VITE_VILLAGE_ID`
 
 ## Notes
 
 - The app now uses IndexedDB for local persistence, with `localStorage` as a fallback.
 - It is installable as a PWA in Chromium-based browsers.
 - English and Hindi are both supported.
-- The Cloudflare Worker scaffold lives in [`cloudflare-worker/`](./cloudflare-worker) and expects MongoDB Data API credentials.
+- The Cloudflare Worker backend lives in [`cloudflare-worker/`](./cloudflare-worker) and uses Hono plus the MongoDB Node driver.
 
-## Sync backend
+## Backend wiring
 
-Set these environment variables in the worker before deploying:
+### Worker local development
 
-- `MONGODB_DATA_API_URL`
-- `MONGODB_DATA_API_KEY`
-- `MONGODB_DATA_SOURCE`
+Create worker secrets for local development:
+
+```bash
+cp cloudflare-worker/.dev.vars.example cloudflare-worker/.dev.vars
+```
+
+Worker configuration lives in [`cloudflare-worker/wrangler.toml`](./cloudflare-worker/wrangler.toml).
+
+Required worker variables:
+
+- `MONGODB_URI`
 - `MONGODB_DATABASE`
-- `SYNC_TOKEN` if you want a shared secret on sync requests
+- `SYNC_TOKEN`
+
+Start the worker:
+
+```bash
+cd cloudflare-worker
+npm install
+wrangler dev
+```
+
+### Deploy the worker
+
+From the worker directory:
+
+```bash
+cd cloudflare-worker
+wrangler secret put MONGODB_URI
+wrangler secret put MONGODB_DATABASE
+wrangler secret put SYNC_TOKEN
+wrangler deploy
+```
+
+Then point the frontend at the deployed worker URL:
+
+```bash
+VITE_SYNC_API_BASE=https://your-worker.your-subdomain.workers.dev
+VITE_SYNC_TOKEN=your-shared-sync-token
+VITE_VILLAGE_ID=default-village
+```
+
+### Implemented backend endpoints
+
+- `GET /health`
+- `POST /auth/login`
+- `GET/POST /families`
+- `PATCH/DELETE /families/:id`
+- `POST /solar/start`
+- `POST /solar/stop`
+- `GET /solar/sessions`
+- `GET/POST /usage`
+- `GET/POST /payments`
+- `GET /reports/daily`
+- `GET /reports/monthly`
+- `GET /reports/outstanding`
+- `POST /sync/push`
+- `GET /sync/pull`
+
+## Recommended production shape
+
+- Frontend PWA on static hosting
+- Cloudflare Worker backend with Hono
+- MongoDB Atlas as the primary database

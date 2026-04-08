@@ -1,16 +1,8 @@
-const jsonHeaders = {
-  'content-type': 'application/json; charset=utf-8',
-  'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
-  'access-control-allow-headers': 'content-type,x-sync-token',
-};
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { MongoClient } from 'mongodb';
 
-function jsonResponse(body, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: jsonHeaders,
-  });
-}
+const app = new Hono();
 
 function asNumber(value, fallback = 0) {
   const parsed = Number(value);
@@ -27,69 +19,32 @@ function recordTimestamp(value, fallback = nowIso()) {
   return Number.isNaN(parsed.getTime()) ? fallback : parsed.toISOString();
 }
 
-function collectionForKind(kind) {
-  const map = {
-    family: 'families',
-    solarSession: 'solar_sessions',
-    usage: 'usage_records',
-    payment: 'payments',
-    setting: 'settings',
-  };
-  return map[kind] || null;
-}
-
-async function mongoAction(env, action, body) {
-  if (!env.MONGODB_DATA_API_URL || !env.MONGODB_DATA_API_KEY) {
-    throw new Error('MongoDB Data API environment variables are missing');
+function sanitizeDocument(value) {
+  if (Array.isArray(value)) {
+    return value.map(sanitizeDocument);
   }
 
-  const response = await fetch(`${env.MONGODB_DATA_API_URL}/action/${action}`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'api-key': env.MONGODB_DATA_API_KEY,
-    },
-    body: JSON.stringify({
-      dataSource: env.MONGODB_DATA_SOURCE,
-      database: env.MONGODB_DATABASE,
-      ...body,
-    }),
-  });
-
-  if (!response.ok) {
-    throw new Error(`MongoDB action ${action} failed with status ${response.status}`);
+  if (!value || typeof value !== 'object') {
+    return value;
   }
 
-  return response.json();
+  if (typeof value.toHexString === 'function') {
+    return value.toHexString();
+  }
+
+  const next = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === '_id') continue;
+    next[key] = sanitizeDocument(entry);
+  }
+  return next;
 }
 
-async function getNextSequence(env, villageId) {
-  const result = await mongoAction(env, 'findOneAndUpdate', {
-    collection: 'sync_counters',
-    filter: { villageId },
-    update: {
-      $inc: { sequence: 1 },
-      $setOnInsert: { villageId, sequence: 0 },
-    },
-    upsert: true,
-    returnDocument: 'after',
-  });
-
-  return asNumber(result?.document?.sequence, 0);
+function buildVillageId(c) {
+  return c.req.query('villageId') || c.get('jsonBody')?.villageId || 'default-village';
 }
 
-async function insertSyncEvent(env, villageId, event) {
-  await mongoAction(env, 'insertOne', {
-    collection: 'sync_events',
-    document: {
-      ...event,
-      villageId,
-      createdAt: event.createdAt || nowIso(),
-    },
-  });
-}
-
-function normalizeFamily(payload) {
+function normalizeFamily(payload = {}) {
   return {
     headName: payload.headName || '',
     phoneNumber: payload.phoneNumber || '',
@@ -99,7 +54,7 @@ function normalizeFamily(payload) {
   };
 }
 
-function normalizeSolarSession(payload) {
+function normalizeSolarSession(payload = {}) {
   return {
     startTime: recordTimestamp(payload.startTime, nowIso()),
     endTime: payload.endTime ? recordTimestamp(payload.endTime, null) : null,
@@ -108,7 +63,7 @@ function normalizeSolarSession(payload) {
   };
 }
 
-function normalizeUsage(payload) {
+function normalizeUsage(payload = {}) {
   return {
     familyId: payload.familyId || '',
     solarSessionId: payload.solarSessionId || '',
@@ -118,7 +73,7 @@ function normalizeUsage(payload) {
   };
 }
 
-function normalizePayment(payload) {
+function normalizePayment(payload = {}) {
   return {
     familyId: payload.familyId || '',
     amount: asNumber(payload.amount, 0),
@@ -135,7 +90,56 @@ function normalizedPayload(kind, payload) {
   return payload || {};
 }
 
-async function writeRecord(env, { kind, recordId, payload, villageId, deviceId, action = 'upsert' }) {
+function collectionForKind(kind) {
+  const map = {
+    family: 'families',
+    solarSession: 'solar_sessions',
+    usage: 'usage_records',
+    payment: 'payments',
+    setting: 'settings',
+  };
+  return map[kind] || null;
+}
+
+async function withDb(env, callback) {
+  if (!env.MONGODB_URI) {
+    throw new Error('Missing MONGODB_URI secret');
+  }
+
+  if (!env.MONGODB_DATABASE) {
+    throw new Error('Missing MONGODB_DATABASE secret');
+  }
+
+  const client = new MongoClient(env.MONGODB_URI);
+
+  try {
+    await client.connect();
+    const db = client.db(env.MONGODB_DATABASE);
+    return await callback(db);
+  } finally {
+    await client.close();
+  }
+}
+
+async function getNextSequence(db, villageId) {
+  const result = await db.collection('sync_counters').findOneAndUpdate(
+    { villageId },
+    { $inc: { sequence: 1 }, $setOnInsert: { villageId } },
+    { upsert: true, returnDocument: 'after' }
+  );
+
+  return asNumber(result?.sequence || result?.value?.sequence, 0);
+}
+
+async function insertSyncEvent(db, villageId, event) {
+  await db.collection('sync_events').insertOne({
+    ...event,
+    villageId,
+    createdAt: event.createdAt || nowIso(),
+  });
+}
+
+async function writeRecord(db, { kind, recordId, payload, villageId, deviceId, action = 'upsert' }) {
   const collection = collectionForKind(kind);
   if (!collection) {
     throw new Error(`Unsupported kind: ${kind}`);
@@ -144,10 +148,9 @@ async function writeRecord(env, { kind, recordId, payload, villageId, deviceId, 
   if (kind === 'setting') {
     const updatedAt = recordTimestamp(payload.updatedAt, nowIso());
     const revision = asNumber(payload.revision, 0);
-    await mongoAction(env, 'updateOne', {
-      collection,
-      filter: { villageId, key: recordId },
-      update: {
+    await db.collection(collection).updateOne(
+      { villageId, key: recordId },
+      {
         $set: {
           villageId,
           key: recordId,
@@ -157,8 +160,9 @@ async function writeRecord(env, { kind, recordId, payload, villageId, deviceId, 
           deviceId,
         },
       },
-      upsert: true,
-    });
+      { upsert: true }
+    );
+
     return {
       kind,
       recordId,
@@ -174,6 +178,7 @@ async function writeRecord(env, { kind, recordId, payload, villageId, deviceId, 
   const createdAt = recordTimestamp(payload.createdAt, nowIso());
   const updatedAt = recordTimestamp(payload.updatedAt, createdAt);
   const revision = asNumber(payload.revision, 1);
+
   const record = {
     id: recordId,
     villageId,
@@ -185,14 +190,7 @@ async function writeRecord(env, { kind, recordId, payload, villageId, deviceId, 
     syncStatus: 'synced',
   };
 
-  await mongoAction(env, 'updateOne', {
-    collection,
-    filter: { villageId, id: recordId },
-    update: {
-      $set: record,
-    },
-    upsert: true,
-  });
+  await db.collection(collection).updateOne({ villageId, id: recordId }, { $set: record }, { upsert: true });
 
   return {
     kind,
@@ -201,10 +199,10 @@ async function writeRecord(env, { kind, recordId, payload, villageId, deviceId, 
   };
 }
 
-async function persistMutation(env, mutation) {
+async function persistMutation(db, mutation) {
   const villageId = mutation.villageId || 'default-village';
-  const sequence = await getNextSequence(env, villageId);
-  const event = await writeRecord(env, {
+  const sequence = await getNextSequence(db, villageId);
+  const event = await writeRecord(db, {
     kind: mutation.kind,
     recordId: mutation.recordId,
     payload: mutation.payload || {},
@@ -213,7 +211,7 @@ async function persistMutation(env, mutation) {
     action: mutation.action || 'upsert',
   });
 
-  await insertSyncEvent(env, villageId, {
+  await insertSyncEvent(db, villageId, {
     ...event,
     sequence,
     createdAt: mutation.createdAt || nowIso(),
@@ -222,32 +220,66 @@ async function persistMutation(env, mutation) {
   return { sequence, event };
 }
 
-async function fetchCollection(env, collection, villageId, filter = {}, sort = { updatedAt: -1 }) {
-  const result = await mongoAction(env, 'find', {
-    collection,
-    filter: {
-      villageId,
-      ...filter,
-    },
-    sort,
-    limit: 500,
-  });
-
-  return Array.isArray(result?.documents) ? result.documents : [];
+async function fetchCollection(db, collection, villageId, filter = {}, sort = { updatedAt: -1 }) {
+  const documents = await db
+    .collection(collection)
+    .find({ villageId, ...filter })
+    .sort(sort)
+    .limit(500)
+    .toArray();
+  return documents.map((item) => sanitizeDocument(item));
 }
 
-async function fetchSingle(env, collection, villageId, id) {
-  const result = await mongoAction(env, 'findOne', {
-    collection,
-    filter: { villageId, id },
-  });
-  return result?.document || null;
+async function fetchSingle(db, collection, villageId, id) {
+  const document = await db.collection(collection).findOne({ villageId, id });
+  return document ? sanitizeDocument(document) : null;
 }
 
-async function handleMockLogin(request) {
-  const body = await request.json();
+function validateMutation(mutation) {
+  if (!mutation || typeof mutation !== 'object') return false;
+  if (!mutation.id || !mutation.kind || !mutation.recordId) return false;
+  return ['family', 'usage', 'payment', 'solarSession', 'setting'].includes(mutation.kind);
+}
+
+app.use('*', cors({
+  origin: '*',
+  allowHeaders: ['Content-Type', 'x-sync-token'],
+  allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+}));
+
+app.use('*', async (c, next) => {
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+    try {
+      const body = await c.req.json();
+      c.set('jsonBody', body);
+    } catch {
+      c.set('jsonBody', {});
+    }
+  } else {
+    c.set('jsonBody', {});
+  }
+
+  if (!['/health', '/auth/login'].includes(c.req.path) && c.env.SYNC_TOKEN) {
+    const token = c.req.header('x-sync-token');
+    if (token !== c.env.SYNC_TOKEN) {
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+  }
+
+  return next();
+});
+
+app.get('/health', async (c) => {
+  return withDb(c.env, async (db) => {
+    await db.command({ ping: 1 });
+    return c.json({ ok: true, service: 'suryagrid-worker-api' });
+  });
+});
+
+app.post('/auth/login', async (c) => {
+  const body = c.get('jsonBody');
   const phoneNumber = body.phoneNumber || '';
-  return jsonResponse({
+  return c.json({
     token: `mock-${phoneNumber || 'operator'}`,
     operator: {
       id: `operator-${phoneNumber || 'local'}`,
@@ -255,18 +287,20 @@ async function handleMockLogin(request) {
       phoneNumber,
     },
   });
-}
+});
 
-async function handleFamilies(request, env, url) {
-  const villageId = url.searchParams.get('villageId') || 'default-village';
+app.get('/families', async (c) => {
+  return withDb(c.env, async (db) => {
+    const villageId = buildVillageId(c);
+    const items = await fetchCollection(db, 'families', villageId);
+    return c.json({ items });
+  });
+});
 
-  if (request.method === 'GET') {
-    const documents = await fetchCollection(env, 'families', villageId);
-    return jsonResponse({ items: documents });
-  }
-
-  if (request.method === 'POST') {
-    const body = await request.json();
+app.post('/families', async (c) => {
+  return withDb(c.env, async (db) => {
+    const body = c.get('jsonBody');
+    const villageId = buildVillageId(c);
     const payload = {
       id: body.id || crypto.randomUUID(),
       ...normalizeFamily(body),
@@ -274,8 +308,7 @@ async function handleFamilies(request, env, url) {
       updatedAt: body.updatedAt || nowIso(),
       revision: asNumber(body.revision, 1),
     };
-
-    await persistMutation(env, {
+    await persistMutation(db, {
       id: crypto.randomUUID(),
       kind: 'family',
       action: 'upsert',
@@ -285,142 +318,135 @@ async function handleFamilies(request, env, url) {
       deviceId: body.deviceId || 'worker',
       createdAt: nowIso(),
     });
+    return c.json({ item: payload }, 201);
+  });
+});
 
-    return jsonResponse({ item: payload }, 201);
-  }
+app.patch('/families/:id', async (c) => {
+  return withDb(c.env, async (db) => {
+    const body = c.get('jsonBody');
+    const villageId = buildVillageId(c);
+    const current = await fetchSingle(db, 'families', villageId, c.req.param('id'));
+    if (!current) return c.json({ error: 'Family not found' }, 404);
 
-  return jsonResponse({ error: 'Method not allowed' }, 405);
-}
-
-async function handleFamilyById(request, env, url, id) {
-  const villageId = url.searchParams.get('villageId') || 'default-village';
-  const current = await fetchSingle(env, 'families', villageId, id);
-  if (!current) {
-    return jsonResponse({ error: 'Family not found' }, 404);
-  }
-
-  if (request.method === 'PATCH') {
-    const body = await request.json();
     const payload = {
       ...current,
       ...normalizeFamily({ ...current, ...body }),
       updatedAt: nowIso(),
       revision: asNumber(current.revision, 0) + 1,
     };
-
-    await persistMutation(env, {
+    await persistMutation(db, {
       id: crypto.randomUUID(),
       kind: 'family',
       action: 'upsert',
-      recordId: id,
+      recordId: c.req.param('id'),
       payload,
       villageId,
       deviceId: body.deviceId || 'worker',
       createdAt: nowIso(),
     });
+    return c.json({ item: payload });
+  });
+});
 
-    return jsonResponse({ item: payload });
-  }
+app.delete('/families/:id', async (c) => {
+  return withDb(c.env, async (db) => {
+    const villageId = buildVillageId(c);
+    const current = await fetchSingle(db, 'families', villageId, c.req.param('id'));
+    if (!current) return c.json({ error: 'Family not found' }, 404);
 
-  if (request.method === 'DELETE') {
     const payload = {
       ...current,
       deletedAt: nowIso(),
       updatedAt: nowIso(),
       revision: asNumber(current.revision, 0) + 1,
     };
-
-    await persistMutation(env, {
+    await persistMutation(db, {
       id: crypto.randomUUID(),
       kind: 'family',
       action: 'delete',
-      recordId: id,
+      recordId: c.req.param('id'),
       payload,
       villageId,
       deviceId: 'worker',
       createdAt: nowIso(),
     });
-
-    return jsonResponse({ ok: true });
-  }
-
-  return jsonResponse({ error: 'Method not allowed' }, 405);
-}
-
-async function handleSolarSessions(request, env, url) {
-  const villageId = url.searchParams.get('villageId') || 'default-village';
-  const documents = await fetchCollection(env, 'solar_sessions', villageId, {}, { startTime: -1 });
-  return jsonResponse({ items: documents });
-}
-
-async function handleSolarStart(request, env, url) {
-  const villageId = url.searchParams.get('villageId') || 'default-village';
-  const body = await request.json();
-  const payload = {
-    id: body.id || crypto.randomUUID(),
-    ...normalizeSolarSession({
-      ...body,
-      startTime: body.startTime || nowIso(),
-      endTime: null,
-    }),
-    createdAt: body.createdAt || nowIso(),
-    updatedAt: body.updatedAt || nowIso(),
-    revision: asNumber(body.revision, 1),
-  };
-
-  await persistMutation(env, {
-    id: crypto.randomUUID(),
-    kind: 'solarSession',
-    action: 'upsert',
-    recordId: payload.id,
-    payload,
-    villageId,
-    deviceId: body.deviceId || 'worker',
-    createdAt: nowIso(),
+    return c.json({ ok: true });
   });
+});
 
-  return jsonResponse({ item: payload }, 201);
-}
-
-async function handleSolarStop(request, env, url) {
-  const villageId = url.searchParams.get('villageId') || 'default-village';
-  const body = await request.json();
-  const session = await fetchSingle(env, 'solar_sessions', villageId, body.id);
-  if (!session) {
-    return jsonResponse({ error: 'Solar session not found' }, 404);
-  }
-
-  const payload = {
-    ...session,
-    endTime: body.endTime || nowIso(),
-    updatedAt: nowIso(),
-    revision: asNumber(session.revision, 0) + 1,
-  };
-
-  await persistMutation(env, {
-    id: crypto.randomUUID(),
-    kind: 'solarSession',
-    action: 'upsert',
-    recordId: session.id,
-    payload,
-    villageId,
-    deviceId: body.deviceId || 'worker',
-    createdAt: nowIso(),
+app.post('/solar/start', async (c) => {
+  return withDb(c.env, async (db) => {
+    const body = c.get('jsonBody');
+    const villageId = buildVillageId(c);
+    const payload = {
+      id: body.id || crypto.randomUUID(),
+      ...normalizeSolarSession({ ...body, startTime: body.startTime || nowIso(), endTime: null }),
+      createdAt: body.createdAt || nowIso(),
+      updatedAt: body.updatedAt || nowIso(),
+      revision: asNumber(body.revision, 1),
+    };
+    await persistMutation(db, {
+      id: crypto.randomUUID(),
+      kind: 'solarSession',
+      action: 'upsert',
+      recordId: payload.id,
+      payload,
+      villageId,
+      deviceId: body.deviceId || 'worker',
+      createdAt: nowIso(),
+    });
+    return c.json({ item: payload }, 201);
   });
+});
 
-  return jsonResponse({ item: payload });
-}
+app.post('/solar/stop', async (c) => {
+  return withDb(c.env, async (db) => {
+    const body = c.get('jsonBody');
+    const villageId = buildVillageId(c);
+    const session = await fetchSingle(db, 'solar_sessions', villageId, body.id);
+    if (!session) return c.json({ error: 'Solar session not found' }, 404);
 
-async function handleUsage(request, env, url) {
-  const villageId = url.searchParams.get('villageId') || 'default-village';
+    const payload = {
+      ...session,
+      endTime: body.endTime || nowIso(),
+      updatedAt: nowIso(),
+      revision: asNumber(session.revision, 0) + 1,
+    };
+    await persistMutation(db, {
+      id: crypto.randomUUID(),
+      kind: 'solarSession',
+      action: 'upsert',
+      recordId: session.id,
+      payload,
+      villageId,
+      deviceId: body.deviceId || 'worker',
+      createdAt: nowIso(),
+    });
+    return c.json({ item: payload });
+  });
+});
 
-  if (request.method === 'GET') {
-    const documents = await fetchCollection(env, 'usage_records', villageId);
-    return jsonResponse({ items: documents });
-  }
+app.get('/solar/sessions', async (c) => {
+  return withDb(c.env, async (db) => {
+    const villageId = buildVillageId(c);
+    const items = await fetchCollection(db, 'solar_sessions', villageId, {}, { startTime: -1 });
+    return c.json({ items });
+  });
+});
 
-  if (request.method === 'POST') {
-    const body = await request.json();
+app.get('/usage', async (c) => {
+  return withDb(c.env, async (db) => {
+    const villageId = buildVillageId(c);
+    const items = await fetchCollection(db, 'usage_records', villageId);
+    return c.json({ items });
+  });
+});
+
+app.post('/usage', async (c) => {
+  return withDb(c.env, async (db) => {
+    const body = c.get('jsonBody');
+    const villageId = buildVillageId(c);
     const payload = {
       id: body.id || crypto.randomUUID(),
       ...normalizeUsage(body),
@@ -428,8 +454,7 @@ async function handleUsage(request, env, url) {
       updatedAt: body.updatedAt || nowIso(),
       revision: asNumber(body.revision, 1),
     };
-
-    await persistMutation(env, {
+    await persistMutation(db, {
       id: crypto.randomUUID(),
       kind: 'usage',
       action: 'upsert',
@@ -439,23 +464,22 @@ async function handleUsage(request, env, url) {
       deviceId: body.deviceId || 'worker',
       createdAt: nowIso(),
     });
+    return c.json({ item: payload }, 201);
+  });
+});
 
-    return jsonResponse({ item: payload }, 201);
-  }
+app.get('/payments', async (c) => {
+  return withDb(c.env, async (db) => {
+    const villageId = buildVillageId(c);
+    const items = await fetchCollection(db, 'payments', villageId);
+    return c.json({ items });
+  });
+});
 
-  return jsonResponse({ error: 'Method not allowed' }, 405);
-}
-
-async function handlePayments(request, env, url) {
-  const villageId = url.searchParams.get('villageId') || 'default-village';
-
-  if (request.method === 'GET') {
-    const documents = await fetchCollection(env, 'payments', villageId);
-    return jsonResponse({ items: documents });
-  }
-
-  if (request.method === 'POST') {
-    const body = await request.json();
+app.post('/payments', async (c) => {
+  return withDb(c.env, async (db) => {
+    const body = c.get('jsonBody');
+    const villageId = buildVillageId(c);
     const payload = {
       id: body.id || crypto.randomUUID(),
       ...normalizePayment(body),
@@ -463,8 +487,7 @@ async function handlePayments(request, env, url) {
       updatedAt: body.updatedAt || nowIso(),
       revision: asNumber(body.revision, 1),
     };
-
-    await persistMutation(env, {
+    await persistMutation(db, {
       id: crypto.randomUUID(),
       kind: 'payment',
       action: 'upsert',
@@ -474,49 +497,52 @@ async function handlePayments(request, env, url) {
       deviceId: body.deviceId || 'worker',
       createdAt: nowIso(),
     });
+    return c.json({ item: payload }, 201);
+  });
+});
 
-    return jsonResponse({ item: payload }, 201);
-  }
-
-  return jsonResponse({ error: 'Method not allowed' }, 405);
-}
-
-async function handleReports(env, url) {
-  const villageId = url.searchParams.get('villageId') || 'default-village';
-  const families = await fetchCollection(env, 'families', villageId);
-  const usageRecords = await fetchCollection(env, 'usage_records', villageId);
-  const payments = await fetchCollection(env, 'payments', villageId);
-  const rate = asNumber(url.searchParams.get('rate'), 20);
-
-  const pathname = url.pathname;
-
-  if (pathname === '/reports/daily') {
-    const items = usageRecords.map((record) => ({
-      date: record.createdAt?.slice(0, 10),
-      unitsConsumed: asNumber(record.unitsConsumed, 0),
-      hoursUsed: asNumber(record.hoursUsed, 0),
-    }));
-    return jsonResponse({ items });
-  }
-
-  if (pathname === '/reports/monthly') {
-    const month = url.searchParams.get('month') || nowIso().slice(0, 7);
-    const monthlyUsage = usageRecords.filter((record) => String(record.createdAt || '').slice(0, 7) === month);
-    const monthlyPayments = payments.filter((record) => String(record.createdAt || '').slice(0, 7) === month);
-    return jsonResponse({
-      month,
-      usageUnits: monthlyUsage.reduce((sum, record) => sum + asNumber(record.unitsConsumed, 0), 0),
-      billedAmount: monthlyUsage.reduce((sum, record) => sum + asNumber(record.unitsConsumed, 0) * rate, 0),
-      paidAmount: monthlyPayments.reduce((sum, record) => sum + asNumber(record.amount, 0), 0),
+app.get('/reports/daily', async (c) => {
+  return withDb(c.env, async (db) => {
+    const villageId = buildVillageId(c);
+    const items = await fetchCollection(db, 'usage_records', villageId);
+    return c.json({
+      items: items.map((record) => ({
+        date: record.createdAt?.slice(0, 10),
+        unitsConsumed: asNumber(record.unitsConsumed, 0),
+        hoursUsed: asNumber(record.hoursUsed, 0),
+      })),
     });
-  }
+  });
+});
 
-  if (pathname === '/reports/outstanding') {
+app.get('/reports/monthly', async (c) => {
+  return withDb(c.env, async (db) => {
+    const villageId = buildVillageId(c);
+    const month = c.req.query('month') || nowIso().slice(0, 7);
+    const rate = asNumber(c.req.query('rate'), 20);
+    const usageItems = (await fetchCollection(db, 'usage_records', villageId)).filter((record) => String(record.createdAt || '').slice(0, 7) === month);
+    const paymentItems = (await fetchCollection(db, 'payments', villageId)).filter((record) => String(record.createdAt || '').slice(0, 7) === month);
+    return c.json({
+      month,
+      usageUnits: usageItems.reduce((sum, record) => sum + asNumber(record.unitsConsumed, 0), 0),
+      billedAmount: usageItems.reduce((sum, record) => sum + asNumber(record.unitsConsumed, 0) * rate, 0),
+      paidAmount: paymentItems.reduce((sum, record) => sum + asNumber(record.amount, 0), 0),
+    });
+  });
+});
+
+app.get('/reports/outstanding', async (c) => {
+  return withDb(c.env, async (db) => {
+    const villageId = buildVillageId(c);
+    const rate = asNumber(c.req.query('rate'), 20);
+    const families = await fetchCollection(db, 'families', villageId);
+    const usageItems = await fetchCollection(db, 'usage_records', villageId);
+    const paymentItems = await fetchCollection(db, 'payments', villageId);
     const items = families.map((family) => {
-      const billed = usageRecords
+      const billed = usageItems
         .filter((record) => record.familyId === family.id)
         .reduce((sum, record) => sum + asNumber(record.unitsConsumed, 0) * rate, 0);
-      const paid = payments
+      const paid = paymentItems
         .filter((record) => record.familyId === family.id)
         .reduce((sum, record) => sum + asNumber(record.amount, 0), 0);
       return {
@@ -525,124 +551,45 @@ async function handleReports(env, url) {
         outstanding: Math.max(billed - paid, 0),
       };
     });
-    return jsonResponse({ items });
-  }
-
-  return jsonResponse({ error: 'Report not found' }, 404);
-}
-
-function validateMutation(mutation) {
-  if (!mutation || typeof mutation !== 'object') return false;
-  if (!mutation.id || !mutation.kind || !mutation.recordId) return false;
-  return ['family', 'usage', 'payment', 'solarSession', 'setting'].includes(mutation.kind);
-}
-
-async function pullChanges(env, villageId, since) {
-  const result = await mongoAction(env, 'find', {
-    collection: 'sync_events',
-    filter: {
-      villageId,
-      sequence: { $gt: since },
-    },
-    sort: { sequence: 1 },
-    limit: 500,
+    return c.json({ items });
   });
+});
 
-  return Array.isArray(result?.documents) ? result.documents : [];
-}
+app.post('/sync/push', async (c) => {
+  return withDb(c.env, async (db) => {
+    const body = c.get('jsonBody');
+    const mutations = Array.isArray(body.mutations) ? body.mutations.filter(validateMutation) : [];
+    const acceptedIds = [];
+    let lastSequence = asNumber(body.cursor, 0);
 
-async function handlePush(request, env) {
-  const body = await request.json();
-  const villageId = body.villageId || 'default-village';
-  const mutations = Array.isArray(body.mutations) ? body.mutations.filter(validateMutation) : [];
-  const acceptedIds = [];
-  let lastSequence = asNumber(body.cursor, 0);
-
-  for (const mutation of mutations) {
-    const { sequence } = await persistMutation(env, mutation);
-    lastSequence = sequence;
-    acceptedIds.push(mutation.id);
-  }
-
-  return jsonResponse({ acceptedIds, cursor: lastSequence });
-}
-
-async function handlePull(url, env) {
-  const villageId = url.searchParams.get('villageId') || 'default-village';
-  const since = asNumber(url.searchParams.get('since'), 0);
-  const changes = await pullChanges(env, villageId, since);
-  const cursor = changes.length ? changes[changes.length - 1].sequence : since;
-  return jsonResponse({ changes, cursor });
-}
-
-export default {
-  async fetch(request, env) {
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: jsonHeaders });
+    for (const mutation of mutations) {
+      const { sequence } = await persistMutation(db, mutation);
+      lastSequence = sequence;
+      acceptedIds.push(mutation.id);
     }
 
-    if (env.SYNC_TOKEN) {
-      const token = request.headers.get('x-sync-token');
-      if (token !== env.SYNC_TOKEN) {
-        return jsonResponse({ error: 'Unauthorized' }, 401);
-      }
-    }
+    return c.json({ acceptedIds, cursor: lastSequence });
+  });
+});
 
-    const url = new URL(request.url);
+app.get('/sync/pull', async (c) => {
+  return withDb(c.env, async (db) => {
+    const villageId = buildVillageId(c);
+    const since = asNumber(c.req.query('since'), 0);
+    const changes = await db
+      .collection('sync_events')
+      .find({ villageId, sequence: { $gt: since } })
+      .sort({ sequence: 1 })
+      .limit(500)
+      .toArray();
+    const safeChanges = changes.map((item) => sanitizeDocument(item));
+    const cursor = safeChanges.length ? asNumber(safeChanges[safeChanges.length - 1].sequence, since) : since;
+    return c.json({ changes: safeChanges, cursor });
+  });
+});
 
-    try {
-      if (url.pathname === '/health') {
-        return jsonResponse({ ok: true, service: 'suryagrid-worker' });
-      }
+app.onError((error, c) => {
+  return c.json({ error: error.message || 'Worker API error' }, 500);
+});
 
-      if (url.pathname === '/auth/login' && request.method === 'POST') {
-        return await handleMockLogin(request);
-      }
-
-      if (url.pathname === '/families') {
-        return await handleFamilies(request, env, url);
-      }
-
-      if (url.pathname.startsWith('/families/')) {
-        const id = url.pathname.split('/')[2];
-        return await handleFamilyById(request, env, url, id);
-      }
-
-      if (url.pathname === '/solar/start' && request.method === 'POST') {
-        return await handleSolarStart(request, env, url);
-      }
-
-      if (url.pathname === '/solar/stop' && request.method === 'POST') {
-        return await handleSolarStop(request, env, url);
-      }
-
-      if (url.pathname === '/solar/sessions' && request.method === 'GET') {
-        return await handleSolarSessions(request, env, url);
-      }
-
-      if (url.pathname === '/usage') {
-        return await handleUsage(request, env, url);
-      }
-
-      if (url.pathname === '/payments') {
-        return await handlePayments(request, env, url);
-      }
-
-      if (url.pathname.startsWith('/reports/')) {
-        return await handleReports(env, url);
-      }
-
-      if (url.pathname === '/sync/push' && request.method === 'POST') {
-        return await handlePush(request, env);
-      }
-
-      if (url.pathname === '/sync/pull' && request.method === 'GET') {
-        return await handlePull(url, env);
-      }
-    } catch (error) {
-      return jsonResponse({ error: error.message || 'Worker request failed' }, 500);
-    }
-
-    return jsonResponse({ error: 'Not found' }, 404);
-  },
-};
+export default app;

@@ -6,7 +6,6 @@ import {
   Fab,
   Paper,
   Stack,
-  Switch,
   Toolbar,
   Typography,
 } from '@mui/material';
@@ -971,66 +970,10 @@ function ReportsScreen({ state, t, formatters, onNavigate, navItems }) {
     };
   });
 
-  const month = currentMonthKey();
-  const monthlyUsage = usageRecords.filter((record) => monthMatches(record.createdAt, month));
-  const monthlyPayments = payments.filter((record) => monthMatches(record.createdAt, month));
-  const outstandingRows = visibleRecords(state.families)
-    .map((family) => {
-      const billed = usageRecords
-        .filter((record) => record.familyId === family.id)
-        .reduce((sum, record) => sum + Number(record.unitsConsumed || 0) * Number(state.settings.ratePerUnit || 0), 0);
-      const paid = payments
-        .filter((record) => record.familyId === family.id)
-        .reduce((sum, record) => sum + Number(record.amount || 0), 0);
-      return {
-        id: family.id,
-        family: family.headName,
-        billed: recordCurrency(billed, formatters),
-        paid: recordCurrency(paid, formatters),
-        outstanding: recordCurrency(Math.max(billed - paid, 0), formatters),
-      };
-    })
-    .filter((row) => row.outstanding !== recordCurrency(0, formatters));
-
-  const totalBilled = monthlyUsage.reduce((sum, record) => sum + Number(record.unitsConsumed || 0) * Number(state.settings.ratePerUnit || 0), 0);
-  const totalPaid = monthlyPayments.reduce((sum, record) => sum + Number(record.amount || 0), 0);
-  const cashCount = monthlyPayments.filter((item) => item.method === 'CASH').length;
-  const upiCount = monthlyPayments.filter((item) => item.method === 'UPI').length;
-
   return (
     <ScreenLayout title={t('reports.title')} subtitle={t('reports.subtitle')} navItems={navItems} activeNav={null} onNavigate={onNavigate}>
       <VillageCard title={t('reports.dailyUsage')}>
         <VillageMiniBarChart data={dailyRows} />
-      </VillageCard>
-
-      <VillageCard title={t('reports.monthlyUsage')}>
-        <VillageTrendChart
-          data={dailyRows}
-          title={t('reports.billedVsPaid')}
-          summary={`${recordCurrency(totalBilled, formatters)} billed · ${recordCurrency(totalPaid, formatters)} paid`}
-        />
-      </VillageCard>
-
-      <VillageCard title={t('reports.collectionsMix')}>
-        <VillageDonutChart value={cashCount} total={Math.max(cashCount + upiCount, 1)} label={`${t('payments.cash')} / ${t('payments.upi')}`} />
-      </VillageCard>
-
-      <VillageCard title={t('reports.outstandingBalances')}>
-        {outstandingRows.length ? (
-          <VillageDataTable
-            columns={[
-              { key: 'family', label: t('families.title') },
-              { key: 'billed', label: 'Billed' },
-              { key: 'paid', label: 'Paid' },
-              { key: 'outstanding', label: t('families.outstanding') },
-            ]}
-            rows={outstandingRows}
-          />
-        ) : (
-          <Typography variant="body2" color="text.secondary">
-            {t('reports.noOutstanding')}
-          </Typography>
-        )}
       </VillageCard>
     </ScreenLayout>
   );
@@ -1060,17 +1003,9 @@ function SettingsScreen({ state, t, onNavigate, onSetLocale, onSyncNow, onLogout
         subtitle={`${getSyncLabel(state.sync, t)}${state.sync.lastSyncedAt ? ` · ${formatDateTime(state.sync.lastSyncedAt, state.settings.locale)}` : ''}`}
         trailing={<VillageButton tone="secondary" onClick={onSyncNow}>{t('common.syncNow')}</VillageButton>}
       />
-      <VillageSettingRow
-        icon="solar"
-        title={t('settings.backup')}
-        subtitle={t('settings.backupHelper')}
-      />
-      <VillageSettingRow
-        icon="families"
-        title={t('settings.access')}
-        subtitle={t('settings.logoutHelper')}
-        trailing={<Switch checked={state.auth.isAuthenticated} onChange={() => onLogout()} />}
-      />
+      <VillageButton fullWidth tone="destructive" onClick={onLogout}>
+        {t('common.logout')}
+      </VillageButton>
     </ScreenLayout>
   );
 }

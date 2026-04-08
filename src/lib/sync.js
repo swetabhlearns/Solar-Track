@@ -1,10 +1,19 @@
 import { makeMutation } from './offlineStore.js';
 
 const DEFAULT_API_BASE = import.meta.env.VITE_SYNC_API_BASE || '';
+const DEFAULT_SYNC_TOKEN = import.meta.env.VITE_SYNC_TOKEN || '';
 
 function apiUrl(path, baseUrl = DEFAULT_API_BASE) {
   const normalizedBase = baseUrl ? baseUrl.replace(/\/$/, '') : '';
   return `${normalizedBase}${path}`;
+}
+
+function requestHeaders(extra = {}, token = DEFAULT_SYNC_TOKEN) {
+  return {
+    'content-type': 'application/json',
+    ...(token ? { 'x-sync-token': token } : {}),
+    ...extra,
+  };
 }
 
 function sameOrNewer(incoming, current) {
@@ -92,9 +101,7 @@ export async function syncWithServer({
   if (pendingMutations.length) {
     const pushResponse = await fetchImpl(apiUrl('/sync/push', apiBase), {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-      },
+      headers: requestHeaders(),
       body: JSON.stringify({
         villageId,
         deviceId,
@@ -118,9 +125,7 @@ export async function syncWithServer({
     apiUrl(`/sync/pull?since=${encodeURIComponent(nextCursor)}&villageId=${encodeURIComponent(villageId)}`, apiBase),
     {
       method: 'GET',
-      headers: {
-        'content-type': 'application/json',
-      },
+      headers: requestHeaders(),
     }
   );
 
@@ -140,9 +145,7 @@ export async function syncWithServer({
 export async function loginWithWorker({ phoneNumber, password, apiBase = DEFAULT_API_BASE, fetchImpl = fetch }) {
   const response = await fetchImpl(apiUrl('/auth/login', apiBase), {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-    },
+    headers: requestHeaders(),
     body: JSON.stringify({ phoneNumber, password }),
   });
 
