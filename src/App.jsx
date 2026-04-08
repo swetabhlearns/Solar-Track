@@ -41,7 +41,7 @@ import {
   uid,
 } from './lib/helpers.js';
 import { createEmptyState, loadState, nextRecordRevision, saveState } from './lib/offlineStore.js';
-import { applyRemoteChanges, buildMutation, loginWithWorker, syncWithServer } from './lib/sync.js';
+import { applyRemoteChanges, buildMutation, fetchSolarSessionsFromServer, loginWithWorker, syncWithServer } from './lib/sync.js';
 
 const PRIMARY_NAV_ITEMS = [
   { value: '/', match: '/', labelKey: 'nav.dashboard', icon: 'home' },
@@ -258,8 +258,12 @@ function activityFeed(state, formatters) {
   }));
   const solarItems = visibleRecords(state.solarSessions).map((session) => ({
     id: `solar-${session.id}`,
-    title: session.endTime ? 'Solar session closed' : 'Solar session started',
-    subtitle: formatDateTime(session.endTime || session.startTime, state.settings.locale),
+    title: session.endTime
+      ? `Solar ${formatDateTime(session.startTime, state.settings.locale)} to ${formatDateTime(session.endTime, state.settings.locale)}`
+      : `Solar started ${formatDateTime(session.startTime, state.settings.locale)}`,
+    subtitle: session.endTime
+      ? `Duration ${formatHours(new Date(session.endTime).getTime() - new Date(session.startTime).getTime())}`
+      : 'Session still active',
     kind: 'solar',
   }));
   return sortNewest([...usageItems, ...paymentItems, ...solarItems], 'subtitle').slice(0, 6);
@@ -1153,6 +1157,30 @@ export default function App() {
       void syncNow();
     }
   }, [ready, state.sync.pendingMutations.length]);
+
+  useEffect(() => {
+    if (!ready || !state.auth.isAuthenticated || !navigator.onLine) {
+      return;
+    }
+
+    let cancelled = false;
+
+    fetchSolarSessionsFromServer({ villageId: state.meta.villageId })
+      .then((items) => {
+        if (cancelled) return;
+        setState((previous) => ({
+          ...previous,
+          solarSessions: items.map((item) => ({ ...item, syncStatus: 'synced' })),
+        }));
+      })
+      .catch(() => {
+        // Keep local sessions when the authoritative refresh fails.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, state.auth.isAuthenticated, state.meta.villageId]);
 
   const handleLogin = async (phoneNumber, password) => {
     setIsLoggingIn(true);

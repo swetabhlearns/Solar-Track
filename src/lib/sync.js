@@ -156,6 +156,27 @@ export async function loginWithWorker({ phoneNumber, password, apiBase = DEFAULT
   return response.json();
 }
 
+export async function fetchSolarSessionsFromServer({
+  villageId,
+  apiBase = DEFAULT_API_BASE,
+  fetchImpl = fetch,
+}) {
+  const response = await fetchImpl(
+    apiUrl(`/solar/sessions?villageId=${encodeURIComponent(villageId)}`, apiBase),
+    {
+      method: 'GET',
+      headers: requestHeaders(),
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(`Solar sessions fetch failed with status ${response.status}`);
+  }
+
+  const data = await response.json();
+  return Array.isArray(data.items) ? data.items : [];
+}
+
 export function buildMutation(kind, action, payload, context) {
   return makeMutation({
     kind,

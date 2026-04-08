@@ -23,6 +23,8 @@ npm run preview
 
 The app uses route-based URLs like `/families` and `/usage/history`, so a plain static file server without SPA fallback will not handle direct route loads correctly.
 
+For Cloudflare Pages, the SPA fallback is provided by [`public/_redirects`](./public/_redirects).
+
 Create a local env file from the example before connecting to the worker:
 
 ```bash
@@ -110,3 +112,17 @@ VITE_VILLAGE_ID=default-village
 - Frontend PWA on static hosting
 - Cloudflare Worker backend with Hono
 - MongoDB Atlas as the primary database
+
+## Frontend deploy on Cloudflare Pages
+
+Build settings:
+
+- Framework preset: `Vite`
+- Build command: `npm run build`
+- Build output directory: `dist`
+
+Production frontend environment variables:
+
+- `VITE_SYNC_API_BASE=https://suryagrid-api.nick900684.workers.dev`
+- `VITE_SYNC_TOKEN=solar-sync-2026-secure-key`
+- `VITE_VILLAGE_ID=default-village`
