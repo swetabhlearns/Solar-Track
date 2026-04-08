@@ -1,0 +1,18 @@
+{
+  "name": "Village Solar PWA",
+  "short_name": "Village Solar",
+  "description": "Local-first solar, family, and payment tracking for a village project.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f7f9f4",
+  "theme_color": "#2f6f68",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
